@@ -18,7 +18,7 @@ const params = () => new URLSearchParams(globalThis.location?.search || '');
  * Vanta's renderer then steps resolution/shadows down on its own if frame rate drops.
  */
 export function resolveTier(settings, views = 1) {
-  const q = params().get('q');
+  const q = params().get('q') || params().get('quality');
   if (QUALITY_TIERS.includes(q)) return q;
   const saved = settings?.graphics?.qualityTier;
   if (QUALITY_TIERS.includes(saved)) return saved;
@@ -26,4 +26,13 @@ export function resolveTier(settings, views = 1) {
   if (views >= 3) return 'low';
   if (views === 2 || coarse) return 'medium';
   return 'high';
+}
+
+/**
+ * Optional render cap from ?fps=30|60. Any other value, or no param, means no cap
+ * (the loop stays on requestAnimationFrame, same as before).
+ */
+export function resolveFpsCap() {
+  const n = Number(params().get('fps'));
+  return n === 30 || n === 60 ? n : 0;
 }

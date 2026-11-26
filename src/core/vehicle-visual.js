@@ -19,6 +19,7 @@ const qv = new THREE.Quaternion(), qi = new THREE.Quaternion(), v3 = new THREE.V
 export function createVehicleVisual(template, colour) {
   const root = template.clone(true);
   materials.applyCarMaterials(root, colour);
+  function setLook(high) { materials.setCarLook(root, !!high); }
   const group = new THREE.Group(); group.name = 'Vehicle';
   group.add(root);
   const wheels = WHEEL_NAMES.map((n) => root.getObjectByName(n));
@@ -39,5 +40,5 @@ export function createVehicleVisual(template, colour) {
       w.quaternion.copy(qi).multiply(qv);
     });
   }
-  return { group, root, wheels, update, dispose() { group.removeFromParent(); } };
+  return { group, root, wheels, update, setLook, dispose() { group.removeFromParent(); } };
 }
