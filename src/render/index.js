@@ -32,6 +32,7 @@ export function setTier(t) {
   R.gl.shadowMap.enabled = q.shadows;
   R.tod.sun.shadow.mapSize.set(q.shadowMap, q.shadowMap);
   if (R.tod.sun.shadow.map) { R.tod.sun.shadow.map.dispose(); R.tod.sun.shadow.map = null; }
+  R.tod.applyShadowCam?.(q);
   R.post.setTier(t);
 }
 export function setAutoQuality(on) { R.autoOn = !!on; }

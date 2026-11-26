@@ -4,9 +4,9 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 
 export const QUALITY = {
-  high:   { pixelRatioMax: 2,    shadowMap: 2048, shadows: true,  antialias: true },
-  medium: { pixelRatioMax: 1.5,  shadowMap: 1024, shadows: true,  antialias: true },
-  low:    { pixelRatioMax: 1,    shadowMap: 512,  shadows: false, antialias: false },
+  high:   { pixelRatioMax: 2,    shadowMap: 4096, shadows: true,  antialias: true,  spray: true,  envMul: 1.12, sunMul: 1.06, hemiMul: 0.8,  hazeMul: 0.9,  shadowExtent: 70, dramatic: true },
+  medium: { pixelRatioMax: 1.5,  shadowMap: 1024, shadows: true,  antialias: true,  spray: false, envMul: 1,    sunMul: 1,    hemiMul: 1,    hazeMul: 1,   shadowExtent: 55, dramatic: false },
+  low:    { pixelRatioMax: 1,    shadowMap: 512,  shadows: false, antialias: false, spray: false, envMul: 0.85, sunMul: 1,    hemiMul: 1,    hazeMul: 1,   shadowExtent: 55, dramatic: false },
 };
 
 export function createRenderer(canvas, tier = 'high') {

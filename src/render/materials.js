@@ -50,6 +50,43 @@ export function applyCarMaterials(root, colour) {
   return root;
 }
 
+/** Turn up clearcoat / reflections on High. Reverts to the materials baked by applyCarMaterials when off. */
+export function setCarLook(root, high) {
+  if (!root) return;
+  root.traverse((o) => {
+    const m = o.material;
+    if (!o.isMesh || !m) return;
+    if (!m.userData._look) {
+      m.userData._look = {
+        roughness: m.roughness,
+        metalness: m.metalness,
+        env: m.envMapIntensity,
+        clearcoat: m.clearcoat,
+        clearcoatRoughness: m.clearcoatRoughness,
+      };
+    }
+    const b = m.userData._look;
+    if (high) {
+      if (typeof m.clearcoat === 'number' && m.clearcoat > 0) {
+        m.roughness = Math.min(b.roughness ?? 0.35, 0.28);
+        m.metalness = Math.min(b.metalness ?? 0.55, 0.42);
+        m.clearcoat = 1;
+        m.clearcoatRoughness = 0.05;
+        m.envMapIntensity = Math.min(b.env ?? 1.2, 0.9);
+      } else if (typeof m.metalness === 'number' && m.metalness > 0.5) {
+        m.roughness = Math.min(b.roughness ?? 0.25, 0.2);
+        m.envMapIntensity = Math.min(b.env ?? 1, 0.95);
+      }
+    } else {
+      if (b.roughness != null) m.roughness = b.roughness;
+      if (b.metalness != null) m.metalness = b.metalness;
+      if (b.env != null) m.envMapIntensity = b.env;
+      if (b.clearcoat != null) m.clearcoat = b.clearcoat;
+      if (b.clearcoatRoughness != null) m.clearcoatRoughness = b.clearcoatRoughness;
+    }
+  });
+}
+
 // Off-road surfaces (S1/S2). Physics grip lives in Pixel's code; these are the looks that match each surface.
 export const mud = () => new THREE.MeshStandardMaterial({ color: 0x3b2a1c, roughness: 0.35, metalness: 0 }); // wet sheen
 export const dirt = () => new THREE.MeshStandardMaterial({ color: 0x7a5a3a, roughness: 0.95 });

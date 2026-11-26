@@ -26,7 +26,8 @@ const TEST_CHUNK_BASE = new URL('../world/chunks/', import.meta.url).href;
 export function createWorldLook(renderer, { waterLevel = 5.3, chunkBase = TEST_CHUNK_BASE } = {}) {
   const CHUNK_BASE = chunkBase;
   const loader = new THREE.TextureLoader();
-  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const maxA = renderer.capabilities.getMaxAnisotropy();
+  const aniso = Math.min(renderer.vantaTier === 'high' ? 16 : 8, maxA);
   const texCache = new Map(), matCache = new Map();
   function tex(set, kind, srgb) {
     const key = set + kind;
@@ -98,7 +99,9 @@ export function createWorldLook(renderer, { waterLevel = 5.3, chunkBase = TEST_C
       uDiff: { value: arrays.diff }, uNor: { value: arrays.nor_gl }, uArm: { value: arrays.arm },
       uTile: { value: tiles }, uTint: { value: tints }, uIceTint: { value: iceTint }, uReady: ready,
       uOrigin: { value: new THREE.Vector2(ix * 256, iz * 256) }, uWaterLevel: { value: waterLevel },
+      uHigh: { value: renderer.vantaTier === 'high' ? 1 : 0 },
     };
+    m.userData._splatU = u;
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, u);
       sh.vertexShader = sh.vertexShader
@@ -115,7 +118,7 @@ export function createWorldLook(renderer, { waterLevel = 5.3, chunkBase = TEST_C
           varying vec3 vLocalPos; varying vec3 vVT; varying vec3 vVB; varying vec3 vVN;
           uniform sampler2D uSplatA, uSplatB; uniform sampler2DArray uDiff, uNor, uArm;
           uniform float uTile[${N}]; uniform vec3 uTint[${N}]; uniform vec3 uIceTint; uniform float uReady;
-          uniform vec2 uOrigin; uniform float uWaterLevel;
+          uniform vec2 uOrigin; uniform float uWaterLevel, uHigh;
           float vh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
             return mix(mix(vh(i), vh(i+vec2(1,0)), f.x), mix(vh(i+vec2(0,1)), vh(i+vec2(1,1)), f.x), f.y); }
@@ -141,6 +144,17 @@ export function createWorldLook(renderer, { waterLevel = 5.3, chunkBase = TEST_C
           vec2 wp = vLocalPos.xz + uOrigin;
           float macro = vn(wp * 0.011) * 0.6 + vn(wp * 0.043) * 0.4;
           tAlb *= mix(0.78, 1.14, macro);
+          if (uHigh > 0.5) {
+            float clump = vn(wp * 0.19) * 0.55 + vn(wp * 0.47) * 0.45;
+            float peb = vn(wp * 2.8) * 0.6 + vn(wp * 7.1) * 0.4;
+            tAlb *= mix(0.94, 1.06, clump);
+            tAlb *= mix(0.96, 1.04, peb);
+            tNor.x += (vn(wp * 3.4) - 0.5) * 0.22;
+            tNor.y += (vn(wp * 3.4 + 9.0) - 0.5) * 0.22;
+            tAlb = mix(tAlb, tAlb * vec3(0.88, 1.06, 0.68), wa.r * (clump - 0.35) * 0.5);
+            tAlb *= mix(1.0, 0.64, wa.a);
+            tAlb = mix(tAlb, tAlb * vec3(1.06, 1.02, 0.95), wa.a);
+          }
           // Wet riverbank: darker and glossier where the (blurred) water weight says the river is close.
           wetF = smoothstep(0.02, 0.3, wb.a) * (1.0 - smoothstep(uWaterLevel + 0.3, uWaterLevel + 1.6, vLocalPos.y)); // only beside the river
           tAlb *= mix(1.0, 0.52, wetF);
@@ -148,7 +162,7 @@ export function createWorldLook(renderer, { waterLevel = 5.3, chunkBase = TEST_C
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(tArm.g * mix(1.0, 0.35, wetF), 0.08, 1.0);')
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = 0.0;')
         .replace('#include <normal_fragment_maps>', `{
-          vec3 tn = normalize(vec3(tNor.xy, max(tNor.z, 0.2)));
+          vec3 tn = normalize(vec3(tNor.xy * (1.0 + 0.35 * uHigh), max(tNor.z, 0.2)));
           normal = normalize(normalize(vVT) * tn.x + normalize(vVB) * tn.y + normalize(vVN) * tn.z);
           if (!gl_FrontFacing) normal = -normal;
         }`);
@@ -173,7 +187,66 @@ export function createWorldLook(renderer, { waterLevel = 5.3, chunkBase = TEST_C
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   }
 
-  // dressChunk(root, {ix, iz}?) — pass the chunk index; if omitted it is read from root.position (place the chunk first).
+
+  const propMeshes = [];
+  const noiseChunk = `float vh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+      return mix(mix(vh(i), vh(i+vec2(1,0)), f.x), mix(vh(i+vec2(0,1)), vh(i+vec2(1,1)), f.x), f.y); }`;
+
+  function propMaterial(kind) {
+    const m = new THREE.MeshStandardMaterial({
+      vertexColors: false, roughness: kind === 'trunk' ? 0.82 : kind === 'rock' ? 0.78 : 0.68,
+      metalness: 0, envMapIntensity: kind === 'trunk' ? 0.25 : 0.45, color: 0xffffff,
+    });
+    const u = { uKind: { value: kind === 'pine' ? 0 : kind === 'leaf' ? 1 : kind === 'trunk' ? 2 : 3 } };
+    m.userData._splatU = u;
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, u);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vPWorld;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>\nvarying vec3 vPWorld; uniform float uKind;\n${noiseChunk}`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          vec2 wp = vPWorld.xz;
+          float cell = vn(floor(wp / 4.6));
+          float n = vn(wp * 2.9) * 0.55 + vn(wp * 7.4) * 0.45;
+          vec3 col;
+          if (uKind < 0.5) {
+            vec3 deep = vec3(0.04, 0.14, 0.05), mid = vec3(0.08, 0.22, 0.07), sun = vec3(0.16, 0.28, 0.08);
+            col = mix(mix(deep, mid, cell), sun, smoothstep(0.62, 1.0, cell) * 0.55);
+            col *= mix(0.85, 1.12, n);
+          } else if (uKind < 1.5) {
+            vec3 deep = vec3(0.08, 0.20, 0.05), mid = vec3(0.16, 0.30, 0.07), sun = vec3(0.26, 0.36, 0.10);
+            col = mix(mix(deep, mid, cell), sun, smoothstep(0.55, 1.0, cell) * 0.6);
+            col *= mix(0.86, 1.12, n);
+          } else if (uKind < 2.5) {
+            vec3 dark = vec3(0.16, 0.09, 0.045), light = vec3(0.32, 0.20, 0.10);
+            col = mix(dark, light, cell * 0.7 + n * 0.3);
+          } else {
+            vec3 a = vec3(0.28, 0.27, 0.24), b = vec3(0.42, 0.40, 0.36);
+            col = mix(a, b, cell);
+            col *= mix(0.85, 1.12, n);
+          }
+          diffuseColor.rgb *= col;`);
+    };
+    m.customProgramCacheKey = () => 'vanta-prop-' + kind;
+    return m;
+  }
+  const PROP_MATS = { pine: propMaterial('pine'), leaf: propMaterial('leaf'), trunk: propMaterial('trunk'), rock: propMaterial('rock') };
+
+  function dressProp(o, high) {
+    if (!o.userData._baseMat) o.userData._baseMat = o.material;
+    const n = (o.name || o.material?.name || '').toLowerCase();
+    if (!high) { o.material = o.userData._baseMat; o.castShadow = true; o.receiveShadow = true; return; }
+    if (n.includes('pine')) o.material = PROP_MATS.pine;
+    else if (n.includes('leaf')) o.material = PROP_MATS.leaf;
+    else if (n.includes('trunk')) o.material = PROP_MATS.trunk;
+    else if (n.includes('rock')) o.material = PROP_MATS.rock;
+    o.castShadow = true; o.receiveShadow = true;
+  }
+
+    // dressChunk(root, {ix, iz}?) — pass the chunk index; if omitted it is read from root.position (place the chunk first).
   // {splat:false} falls back to the old one-material-per-surface look.
   function dressChunk(root, opts = {}) {
     const ix = opts.ix ?? Math.round(root.position.x / 256), iz = opts.iz ?? Math.round(root.position.z / 256);
@@ -189,8 +262,9 @@ export function createWorldLook(renderer, { waterLevel = 5.3, chunkBase = TEST_C
         o.material = surfaceMaterial(n); o.receiveShadow = true; o.castShadow = false;
       } else if (/^Water/.test(n)) {
         addWorldUVs(o.geometry, 1); o.material = waterMaterial(root, ix, iz); o.receiveShadow = true; waters.push(o);
-      } else if (/^Props/.test(n)) {
-        o.castShadow = true; o.receiveShadow = true;
+      } else if (/^Props/.test(n) || /^Prop_/.test(o.material?.name || '')) {
+        dressProp(o, renderer.vantaTier === 'high');
+        propMeshes.push(o);
       }
     });
     return root;
@@ -244,6 +318,24 @@ export function createWorldLook(renderer, { waterLevel = 5.3, chunkBase = TEST_C
   }
 
   let t = 0;
-  function update(dt) { t += dt; waterUniforms.uTime.value = t; waterMat.normalMap.offset.set(t * 0.012, t * 0.02); } // river drifts west to east
-  return { dressChunk, update, surfaceMaterial };
+  function setHigh(on) {
+    const v = on ? 1 : 0;
+    for (const mat of matCache.values()) {
+      if (mat.onBeforeCompile) {
+        // splat materials stash uHigh on the first compile via uniforms object captured in closure;
+        // poke any compiled programs by writing through a shared hook:
+        mat.userData.uHigh = v;
+      }
+    }
+    // update live splat uniforms (held in each material's onBeforeCompile closure via `u`)
+    for (const mat of matCache.values()) {
+      if (mat.userData._splatU) mat.userData._splatU.uHigh.value = v;
+    }
+    for (const o of propMeshes) dressProp(o, on);
+  }
+  function update(dt) {
+    t += dt; waterUniforms.uTime.value = t; waterMat.normalMap.offset.set(t * 0.012, t * 0.02);
+    setHigh(renderer.vantaTier === 'high');
+  }
+  return { dressChunk, update, setHigh, surfaceMaterial };
 }
