@@ -75,7 +75,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { initPhysics, createPhysicsWorld, createVehicle, loadVehicleStats } from './src/physics/index.js';
-import { createRenderer, renderFrame, resize, setViews, setTier, setTimeOfDay, getState } from './src/render/index.js';
+import { createRenderer, renderFrame, resize, setViews, setTier, setTimeOfDay, getState, setAutoQuality } from './src/render/index.js';
 import { createWorldLook } from './src/render/world-look.js'; // Vanta: textured terrain + water (not re-exported by render/index.js yet)
 import * as RenderApi from './src/render/index.js'; // pickLod is used if Vanta exports it, else core/lod.js
 import { PartyHost } from './src/net/index.js';
@@ -84,7 +84,7 @@ import { createTouchControls } from './src/controls/touch.js';
 import { createCameraRig, CAMERA_LABELS } from './src/controls/cameras.js';
 import { combineInputs } from './src/controls/input.js';
 import { createSaveManager } from './src/data/index.js';
-import { MAX_PLAYERS, FEEDBACK_HZ, DEFAULT_VEHICLE, VEHICLE_STATS_URL, WORLD_URL, resolveTier } from './src/core/config.js';
+import { MAX_PLAYERS, FEEDBACK_HZ, DEFAULT_VEHICLE, VEHICLE_STATS_URL, WORLD_URL, resolveTier, resolveFpsCap } from './src/core/config.js';
 import { createLoop } from './src/core/loop.js';
 import { events } from './src/core/events.js';
 import { createSoftBoundary } from './src/core/boundary.js';
@@ -93,6 +93,7 @@ import { loadBigWorld } from './src/core/bigworld.js';
 import { createScoring } from './src/core/scoring.js';
 import { createLobby } from './src/ui/lobby.js'; // Pixel's TV lobby (core/lobby.js is the old stand-in, kept as a fallback)
 import { loadVehicleModel, createVehicleVisual } from './src/core/vehicle-visual.js';
+import { createWheelSpray } from './src/render/wheel-spray.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -118,6 +119,9 @@ async function boot() {
   addEventListener('keydown', (e) => { if (e.code === 'KeyT' && !e.repeat) setTimeOfDay(getState().hours + 1); }); // debug: time of day
   // Default: the 2 km open world (streamed). ?world=test loads the old 512 m test terrain.
   G.renderer = renderer;
+  if (params.get('autoq') === '0') setAutoQuality(false);
+  G.spray = createWheelSpray(scene);
+  G.spray.setEnabled(getState().tier === 'high');
   look = params.get('look') === '0' ? null : createWorldLook(renderer);
   const dress = (root, c) => look?.dressChunk(root, { ix: c.ix, iz: c.iz });
   const [world, stats, template] = await Promise.all([
@@ -130,7 +134,7 @@ async function boot() {
   G.scoring = createScoring({ world: G.pw.world });
   scene.add(world.group);
   attractCam = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, G.big ? 3600 : 2500);
-  G.loop = createLoop({ step, render });
+  G.loop = createLoop({ step, render, maxFps: resolveFpsCap() });
   G.loop.start();
   $('loadMsg').textContent = `World loaded: ${world.meta.name}, ${world.meta.chunks.length} chunks (${world.size} m).`;
   $('startBtns').classList.remove('hidden');
@@ -162,6 +166,7 @@ function addCar(id, { name, colour, slot, source }) {
   const spawn = G.world.spawns[slot % G.world.spawns.length];
   const v = G.pw.add(createVehicle(G.pw.world, G.stats, spawn));
   const visual = createVehicleVisual(G.template, colour);
+  visual.setLook(getState().tier === 'high');
   scene.add(visual.group);
   const camera = new THREE.PerspectiveCamera(settings.camera.fov, 16 / 9, 0.1, G.big ? 3600 : 2500);
   const rig = createCameraRig(camera, { forward: new THREE.Vector3(0, 0, 1), driverEye: new THREE.Vector3(v.driverEye.x, v.driverEye.y, v.driverEye.z), mode: settings.camera.mode, fov: settings.camera.fov });
@@ -179,6 +184,10 @@ function removeCar(id) {
 function syncViews() {
   const n = Math.max(1, Math.min(4, G.cars.size)); setViews(n);
   const want = resolveTier(settings, n); if (getState().tier !== want) setTier(want);
+  const hi = getState().tier === 'high';
+  G.spray?.setEnabled(hi);
+  for (const c of G.cars.values()) c.visual?.setLook?.(hi);
+  look?.setHigh?.(hi);
   const cells = n === 1 ? [[0, 0, 1, 1]] : n === 2 ? [[0, 0, .5, 1], [.5, 0, .5, 1]] : [[0, 0, .5, .5], [.5, 0, .5, .5], [0, .5, .5, .5], [.5, .5, .5, .5]];
   [...G.cars.values()].forEach((c, i) => { const [x, y, w, h] = cells[i] || cells[0]; Object.assign(c.hud.style, { left: x * 100 + '%', top: y * 100 + '%', width: w * 100 + '%', height: h * 100 + '%' }); });
 }
@@ -242,6 +251,7 @@ function render(alpha, dt) {
     cams.push(attractCam); focus.push(new THREE.Vector3(s.x, s.y, s.z));
   }
   look?.update(dt);
+  G.spray?.update(G.cars.values(), dt);
   const pts = focus.map((f) => ({ x: f.x, z: f.z }));
   if (G.world.update) G.world.update(G.cars.size ? pts : []);   // physics colliders around every car, every frame
   if ((streamT += dt) > 0.25) { streamT = 0; G.world.stream(pts); }
