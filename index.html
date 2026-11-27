@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<script src="./zavbox-gate.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Off-road open world (Party Mode host and solo)</title>
 <link rel="stylesheet" href="./src/controls/controls.css">
@@ -16,6 +17,10 @@
   button.big { font: 700 20px system-ui, sans-serif; margin: 10px 8px 0; padding: 14px 28px; border: 0; border-radius: 14px; background: #f5b94a; color: #1a1206; cursor: pointer; }
   button.big.alt { background: #243048; color: #f3f0e8; }
   button.big:disabled { opacity: .45; cursor: default; }
+  .solo-maps { margin: 14px 0 2px; }
+  .solo-maps .map-label { margin: 0 0 8px; font-weight: 700; color: #f3f0e8; }
+  button.map-pick { font: 600 15px system-ui, sans-serif; margin: 0 6px; padding: 10px 18px; border: 1px solid rgba(255,255,255,.22); border-radius: 12px; background: #1a2334; color: #f3f0e8; cursor: pointer; }
+  button.map-pick.on { background: #f5b94a; color: #1a1206; border-color: #f5b94a; }
   #views { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
   .hud { position: absolute; padding: 10px 14px; font: 700 14px/1.25 system-ui, sans-serif; text-shadow: 0 1px 3px #000c; }
   .hud .spd { font-size: 34px; font-variant-numeric: tabular-nums; } .hud .nm { display: flex; gap: 8px; align-items: center; }
@@ -59,9 +64,14 @@
     <p id="loadMsg">Loading the world…</p>
     <p id="err"></p>
     <div id="startBtns" class="hidden">
+      <div class="solo-maps" role="group" aria-label="Solo map">
+        <p class="map-label">Solo map</p>
+        <button type="button" class="map-pick on" id="mapValley" data-map="valley">Valley</button>
+        <button type="button" class="map-pick" id="mapOpenWorld" data-map="big">Open World (2 km)</button>
+      </div>
       <button class="big" id="btnSolo">Solo</button>
       <button class="big alt" id="btnParty">Party Mode</button>
-      <p>Solo: W/S accelerate and brake, A/D steer, Space handbrake, C camera, R reset (touch controls on phones).<br>Party Mode: this screen is the TV, friends scan a QR code and their phones become steering wheels.</p>
+      <p>Solo: W/S accelerate and brake, A/D steer, Space handbrake, C camera, R reset (touch controls on phones). Pick Valley or the 2 km Open World (the same map as Party Mode).<br>Party Mode: this screen is the TV, friends scan a QR code and their phones become steering wheels.</p>
     </div>
   </div>
 </div>
@@ -140,11 +150,13 @@ async function boot() {
   $('startBtns').classList.remove('hidden');
   window.__ready = true;
   events.emit('ready');
+  const pref = (params.get('map') || '').toLowerCase();
+  if (pref === 'big' || pref === 'open' || pref === 'main') selectSoloMap('big');
   const auto = params.get('mode');
   if (auto === 'solo') startSolo(); else if (auto === 'party' || (!auto && PartyHost.peekSavedSession({ transport: 'webrtc' }))) startParty(); // a saved party means the TV was reloaded: restore it
 }
 
-// ---- Party Mode plays on the 2 km open world; Solo keeps the 512 m test terrain (loaded at boot, code path unchanged) ----
+// ---- Party Mode always plays on the 2 km open world. Solo defaults to the 512 m valley (loaded at boot); Open World uses switchToBigWorld() ----
 async function switchToBigWorld() {
   if (G.big) return;
   $('loadMsg').textContent = 'Loading the big world…';
@@ -276,8 +288,33 @@ G.debugAddCar = (id, { x, z, heading = 0, colour = '#ffffff' }) => {
 
 // ---- Solo ----
 const edge = (name, car, on) => { const was = car[name]; car[name] = on; return on && !was; };
-function startSolo() {
-  if (G.mode) return;
+function selectSoloMap(map) {
+  for (const b of document.querySelectorAll('.map-pick')) b.classList.toggle('on', b.dataset.map === map);
+}
+function wantBigSolo(map) {
+  if (map === 'big') return true;
+  if (map === 'valley') return false;
+  const q = (params.get('map') || '').toLowerCase();
+  if (q === 'big' || q === 'open' || q === 'main') return true;
+  if (q === 'valley' || q === 'test' || q === 'small') return false;
+  return document.querySelector('.map-pick.on')?.dataset.map === 'big';
+}
+async function startSolo(map) {
+  if (G.mode || G.starting) return;
+  G.starting = true;
+  if (wantBigSolo(map)) {
+    $('startBtns').classList.add('hidden');
+    $('loadMsg').textContent = 'Loading the open world…';
+    try { await switchToBigWorld(); }
+    catch (e) {
+      console.error(e);
+      toast('Could not load the open world: ' + (e?.message || e), 8000);
+      $('startBtns').classList.remove('hidden');
+      $('loadMsg').textContent = 'Could not load the open world.';
+      G.starting = false;
+      return;
+    }
+  }
   G.mode = 'solo'; G.phase = 'playing'; $('start').classList.add('hidden');
   G.kb = createKeyboard(window);
   if (matchMedia('(pointer: coarse)').matches || params.has('touch')) {
@@ -352,7 +389,10 @@ function sendFeedback() {
     G.host.sendFeedback(c.id, { speed: Math.round(Math.abs(tl.speed) * 3.6), gear: tl.gear, surface: surf, rumble: rough ? Math.min(1, Math.abs(tl.speed) / 25) * 0.6 : 0, vehicle: DEFAULT_VEHICLE, colour: c.colour, cam: c.rig.mode, score: G.scoring.scores.get(c.id) || 0, state: G.phase === 'playing' ? 'drive' : 'lobby' });
   }
 }
-$('btnSolo').onclick = startSolo; $('btnParty').onclick = startParty;
+$('mapValley').onclick = () => selectSoloMap('valley');
+$('mapOpenWorld').onclick = () => selectSoloMap('big');
+$('btnSolo').onclick = () => startSolo();
+$('btnParty').onclick = startParty;
 
 boot().catch((e) => { console.error(e); $('loadMsg').textContent = 'Could not start the game.'; $('err').textContent = String(e?.message || e); });
 </script>
